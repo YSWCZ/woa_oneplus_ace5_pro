@@ -3,18 +3,19 @@ on: [workflow_dispatch]
 jobs:
   p:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
-      - name: install WDK
+      - name: probe wsl + msvc
         shell: pwsh
         run: |
-          winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 3
-      - name: probe tasks dlls
+          "== wsl status =="; (wsl --status 2>&1 | Out-String)
+          "== distros =="; (wsl -l -v 2>&1 | Out-String)
+          "== msvc redist =="; Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Redist\MSVC' -ErrorAction SilentlyContinue | % Name
+          "== VC145 CRT arm64 =="; Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC' -ErrorAction SilentlyContinue | % Name
+      - name: try install ubuntu-24.04
         shell: pwsh
+        timeout-minutes: 25
+        continue-on-error: true
         run: |
-          "== build bin =="
-          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin' -Filter 'Microsoft.DriverKit*' | % Name
-          "== km libs =="
-          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin' | % Name | Select-Object -First 20
-          "== targets ref =="
-          Select-String -Path 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets' -Pattern 'DriverKit.Build.Tasks' | Select-Object -First 5 | % Line
+          wsl --install Ubuntu-24.04 --no-launch 2>&1 | Out-String
+          (wsl -l -v 2>&1 | Out-String)

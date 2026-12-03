@@ -6,9 +6,11 @@ jobs:
     steps:
       - shell: pwsh
         run: |
-          "== VS dirs =="; Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' -ErrorAction SilentlyContinue | % FullName
-          Get-ChildItem 'C:\Program Files (x86)\Microsoft Visual Studio' -ErrorAction SilentlyContinue | % FullName
-          "== MSBuild =="; Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\MSBuild.exe' -ErrorAction SilentlyContinue | % FullName
-          "== WDK bin =="; Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -ErrorAction SilentlyContinue | % Name
-          "== WDK lib =="; Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Lib' -ErrorAction SilentlyContinue | % Name
-          "== WDK VS ext =="; Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Vsix' -ErrorAction SilentlyContinue | % Name
+          "== DriverKit dirs in VS18 =="
+          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Microsoft\VC' -ErrorAction SilentlyContinue | % Name
+          "== WindowsKernelModeDriver prop files =="
+          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Microsoft\VC' -Recurse -Filter 'WindowsKernelModeDriver*' -ErrorAction SilentlyContinue | % FullName
+          "== WDK include? =="
+          Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h'
+          "== winget search =="
+          winget search WDK --accept-source-agreements 2>&1 | Select-Object -First 10

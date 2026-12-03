@@ -1,0 +1,73 @@
+name: build-woa-drivers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+
+jobs:
+  drivers:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      # build.cmd 里 VS 路径写死成 18/Insiders，用目录联接指向镜像里的 VS2022
+      VS2022: C:\Program Files\Microsoft Visual Studio\2022\Enterprise
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Link VS 18 path to installed VS 2022
+        shell: cmd
+        run: |
+          if not exist "%VS2022%\MSBuild\Current\Bin\MSBuild.exe" (
+            echo VS2022 not found at %VS2022% & exit /b 1
+          )
+          mklink /J "C:\Program Files\Microsoft Visual Studio\18\Insiders" "%VS2022%"
+          if not exist "C:\Program Files\Microsoft Visual Studio\18\Insiders\MSBuild\Current\Bin\MSBuild.exe" exit /b 1
+          if not exist "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe" (
+            echo WDK 26100 not found & exit /b 1
+          )
+
+      - name: Create test signing certificate
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AnyLaySys Test Signing" `
+            -KeyUsage DigitalSignature -KeyExportPolicy Exportable `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
+          "WOA_SIGN_CERT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "cert thumbprint: $($cert.Thumbprint)"
+          $cert | Export-Certificate -FilePath AnyLaySysTest.cer | Out-Null
+
+      - name: Build drivers
+        shell: cmd
+        run: |
+          set FAILED=
+          for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-modem qcom-wwan) do (
+            echo.
+            echo ===== Building %%D =====
+            call build.cmd %%D
+            if errorlevel 1 (
+              echo FAILED: %%D
+              set FAILED=%%D
+            )
+          )
+          echo.
+          echo Finished.
+
+      - name: Collect outputs
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path out) { Get-ChildItem -Recurse out | Select-Object FullName,Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host }
+          else { Write-Host "no out dir" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: woa-drivers
+          path: |
+            out/**
+            AnyLaySysTest.cer
+          if-no-files-found: warn

@@ -1,0 +1,14 @@
+name: probe-image
+on: [workflow_dispatch]
+jobs:
+  p:
+    runs-on: windows-2025
+    steps:
+      - shell: pwsh
+        run: |
+          "== VS dirs =="; Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' -ErrorAction SilentlyContinue | % FullName
+          Get-ChildItem 'C:\Program Files (x86)\Microsoft Visual Studio' -ErrorAction SilentlyContinue | % FullName
+          "== MSBuild =="; Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\MSBuild.exe' -ErrorAction SilentlyContinue | % FullName
+          "== WDK bin =="; Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -ErrorAction SilentlyContinue | % Name
+          "== WDK lib =="; Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Lib' -ErrorAction SilentlyContinue | % Name
+          "== WDK VS ext =="; Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Vsix' -ErrorAction SilentlyContinue | % Name

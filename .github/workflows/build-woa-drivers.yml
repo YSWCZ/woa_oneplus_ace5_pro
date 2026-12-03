@@ -12,22 +12,23 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 180
     env:
-      # build.cmd 里 VS 路径写死成 18/Insiders，用目录联接指向镜像里的 VS2022
-      VS2022: C:\Program Files\Microsoft Visual Studio\2022\Enterprise
+      # 这个镜像(win25-vs2026)装的是 VS 18 的 Enterprise，build.cmd 里写死 18\Insiders
+      VS_ROOT: C:\Program Files\Microsoft Visual Studio\18
     steps:
       - uses: actions/checkout@v4
 
-      - name: Link VS 18 path to installed VS 2022
-        shell: cmd
+      - name: Link VS 18 Insiders path to the installed VS 18
+        shell: pwsh
         run: |
-          if not exist "%VS2022%\MSBuild\Current\Bin\MSBuild.exe" (
-            echo VS2022 not found at %VS2022% & exit /b 1
-          )
-          mklink /J "C:\Program Files\Microsoft Visual Studio\18\Insiders" "%VS2022%"
-          if not exist "C:\Program Files\Microsoft Visual Studio\18\Insiders\MSBuild\Current\Bin\MSBuild.exe" exit /b 1
-          if not exist "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe" (
-            echo WDK 26100 not found & exit /b 1
-          )
+          $msb = Get-ChildItem "$env:VS_ROOT\*\MSBuild\Current\Bin\MSBuild.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msb) { Write-Error "no MSBuild under $env:VS_ROOT"; exit 1 }
+          $edition = Split-Path (Split-Path (Split-Path (Split-Path $msb.FullName))) -Parent
+          Write-Host "VS edition dir: $edition"
+          $link = Join-Path $env:VS_ROOT 'Insiders'
+          if (-not (Test-Path $link)) { cmd /c mklink /J "$link" "$edition" }
+          if (-not (Test-Path "$link\MSBuild\Current\Bin\MSBuild.exe")) { Write-Error "junction failed"; exit 1 }
+          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe')) { Write-Error "signtool missing"; exit 1 }
+          Write-Host "ok"
 
       - name: Create test signing certificate
         shell: pwsh

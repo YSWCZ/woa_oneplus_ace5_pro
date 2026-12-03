@@ -3,21 +3,18 @@ on: [workflow_dispatch]
 jobs:
   p:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
-      - shell: pwsh
-        run: |
-          "== winget search =="
-          (winget search WDK --accept-source-agreements 2>&1 | Out-String)
-      - name: try winget 26100
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          winget install --id Microsoft.WindowsWDK.10.0.26100 -e --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
-      - name: check
+      - name: install WDK
         shell: pwsh
         run: |
-          foreach ($v in '10.0.26100.0','10.0.22621.0') {
-            "$v km:" + (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$v\km\ntddk.h")
-          }
-          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' | % Name
+          winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 3
+      - name: probe tasks dlls
+        shell: pwsh
+        run: |
+          "== build bin =="
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin' -Filter 'Microsoft.DriverKit*' | % Name
+          "== km libs =="
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin' | % Name | Select-Object -First 20
+          "== targets ref =="
+          Select-String -Path 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets' -Pattern 'DriverKit.Build.Tasks' | Select-Object -First 5 | % Line

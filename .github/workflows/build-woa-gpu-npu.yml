@@ -15,7 +15,21 @@ jobs:
       VS_ROOT: C:\Program Files\Microsoft Visual Studio\18
       WOA_WSL_DISTRO: Ubuntu-24.04
     steps:
+      - name: Disable CRLF conversion
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@v4
+
+      - name: Verify patches are LF
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes('src\mesa\mesa.patch')
+          $crlf = 0; for ($i=0; $i -lt $bytes.Length-1; $i++) { if ($bytes[$i] -eq 13 -and $bytes[$i+1] -eq 10) { $crlf++ } }
+          "mesa.patch CRLF pairs: $crlf"
+          if ($crlf -gt 0) { Write-Error "patch has CRLF"; exit 1 }
 
       - name: Install WSL Ubuntu
         shell: pwsh
@@ -111,6 +125,6 @@ jobs:
         with:
           name: woa-gpu-npu
           path: |
-            out/**
+            out/drv/**
             AnyLaySysTest.cer
           if-no-files-found: warn

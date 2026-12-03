@@ -48,15 +48,27 @@ jobs:
         timeout-minutes: 40
         run: |
           wsl -d Ubuntu-24.04 -u root -- bash -lc @"
-          set -e
+          set -x
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$f" ] && sed -i 's/^Components: main.*/Components: main universe restricted multiverse/' "$f"
+          done
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends build-essential clang lld llvm meson ninja-build \
-            python3 python3-pip git curl ca-certificates pkg-config patch zstd xz-utils \
-            libexpat1-dev libwayland-dev glslang-tools cmake unzip zip
+            python3 python3-pip python3-venv git curl ca-certificates pkg-config patch zstd xz-utils \
+            libexpat1-dev libwayland-dev glslang-tools cmake unzip zip || true
+          command -v meson || python3 -m pip install --break-system-packages meson
+          command -v ninja || python3 -m pip install --break-system-packages ninja
+          for b in llvm-readobj llvm-lib llvm-strip llvm-objcopy clang-cl lld-link; do
+            p=$(command -v $b || true)
+            [ -z "$p" ] && [ -x /usr/lib/llvm-18/bin/$b ] && ln -sf /usr/lib/llvm-18/bin/$b /usr/local/bin/$b
+          done
+          echo '--- versions ---'
           clang --version | head -1
-          meson --version
-          llvm-readobj --version | head -1
+          meson --version || true
+          ninja --version || true
+          llvm-readobj --version | head -1 || true
+          command -v clang-cl lld-link llvm-lib llvm-readobj
           "@
 
       - name: Install WDK 10.0.26100

@@ -82,11 +82,15 @@ jobs:
           hash -r
           echo "meson at: $(command -v meson) $(meson --version)"
           python3 -c "import sys; from packaging.version import Version; import subprocess; v=subprocess.check_output(['meson','--version'],text=True).strip(); assert Version(v) >= Version('1.4'), v; print('meson version ok:', v)"
-          for b in llvm-readobj llvm-lib llvm-strip llvm-objcopy clang-cl lld-link; do
+          for b in llvm-readobj llvm-lib llvm-strip llvm-objcopy; do
             if ! command -v $b >/dev/null 2>&1; then
               for d in /usr/lib/llvm-*/bin; do [ -x "$d/$b" ] && ln -sf "$d/$b" "/usr/local/bin/$b"; done
             fi
           done
+          # clang/lld 会按 argv[0] 切换到 clang-cl / lld-link 模式，缺的直接做别名
+          command -v clang-cl >/dev/null 2>&1 || ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
+          command -v lld-link >/dev/null 2>&1 || ln -sf "$(command -v lld)" /usr/local/bin/lld-link
+          echo "clang-cl: $(command -v clang-cl)"; echo "lld-link: $(command -v lld-link)"
           echo "--- versions ---"
           clang --version | head -1
           meson --version || true

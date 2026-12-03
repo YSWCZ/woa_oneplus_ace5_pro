@@ -74,7 +74,7 @@ jobs:
           '@
           $path = Join-Path $env:RUNNER_TEMP 'wsl-deps.sh'
           Set-Content -Path $path -Value $script -Encoding utf8NoBOM -NoNewline
-          $linux = (wsl wslpath -a "$path").Trim()
+          $linux = "/mnt/" + $path.Substring(0,1).ToLower() + ($path.Substring(2) -replace '\\','/')
           wsl -d Ubuntu-24.04 -u root -- bash $linux
           if ($LASTEXITCODE -ne 0) { Write-Error "dependency install failed: $LASTEXITCODE"; exit 1 }
 

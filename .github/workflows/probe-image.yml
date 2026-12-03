@@ -3,14 +3,21 @@ on: [workflow_dispatch]
 jobs:
   p:
     runs-on: windows-2025
+    timeout-minutes: 60
     steps:
       - shell: pwsh
         run: |
-          "== DriverKit dirs in VS18 =="
-          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Microsoft\VC' -ErrorAction SilentlyContinue | % Name
-          "== WindowsKernelModeDriver prop files =="
-          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Microsoft\VC' -Recurse -Filter 'WindowsKernelModeDriver*' -ErrorAction SilentlyContinue | % FullName
-          "== WDK include? =="
-          Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h'
           "== winget search =="
-          winget search WDK --accept-source-agreements 2>&1 | Select-Object -First 10
+          (winget search WDK --accept-source-agreements 2>&1 | Out-String)
+      - name: try winget 26100
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          winget install --id Microsoft.WindowsWDK.10.0.26100 -e --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+      - name: check
+        shell: pwsh
+        run: |
+          foreach ($v in '10.0.26100.0','10.0.22621.0') {
+            "$v km:" + (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include\$v\km\ntddk.h")
+          }
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' | % Name

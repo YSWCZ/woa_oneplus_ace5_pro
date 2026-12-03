@@ -10,12 +10,24 @@ on:
 jobs:
   drivers:
     runs-on: windows-2025
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
-      # 这个镜像(win25-vs2026)装的是 VS 18 的 Enterprise，build.cmd 里写死 18\Insiders
       VS_ROOT: C:\Program Files\Microsoft Visual Studio\18
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install WDK 10.0.26100
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h') {
+            Write-Host "WDK already present"
+          } else {
+            winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent `
+              --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+          }
+          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h')) {
+            Write-Error "WDK headers still missing"; exit 1
+          }
 
       - name: Link VS 18 Insiders path to the installed VS 18
         shell: pwsh
@@ -27,8 +39,6 @@ jobs:
           $link = Join-Path $env:VS_ROOT 'Insiders'
           if (-not (Test-Path $link)) { cmd /c mklink /J "$link" "$edition" }
           if (-not (Test-Path "$link\MSBuild\Current\Bin\MSBuild.exe")) { Write-Error "junction failed"; exit 1 }
-          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe')) { Write-Error "signtool missing"; exit 1 }
-          Write-Host "ok"
 
       - name: Create test signing certificate
         shell: pwsh
@@ -38,31 +48,31 @@ jobs:
             -CertStoreLocation "Cert:\CurrentUser\My" `
             -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
           "WOA_SIGN_CERT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "cert thumbprint: $($cert.Thumbprint)"
           $cert | Export-Certificate -FilePath AnyLaySysTest.cer | Out-Null
+          Write-Host "cert: $($cert.Thumbprint)"
 
       - name: Build drivers
         shell: cmd
         run: |
-          set FAILED=
+          del /q failures.txt 2>nul
           for %%D in (qcom-smmu syna-touch qcom-audio qcom-bt qcom-wlan ti-batt qcom-cpupwr qcom-keys qcom-sensors nxp-nfc jiiov-fp qcom-ir qcom-cam qcom-modem qcom-wwan) do (
             echo.
-            echo ===== Building %%D =====
+            echo ===== %%D =====
             call build.cmd %%D
-            if errorlevel 1 (
-              echo FAILED: %%D
-              set FAILED=%%D
-            )
+            if errorlevel 1 (echo %%D>>failures.txt & echo ---- FAILED %%D)
           )
           echo.
-          echo Finished.
+          if exist failures.txt (echo ===== FAILURES ===== & type failures.txt & exit /b 1)
+          echo All requested components built.
 
       - name: Collect outputs
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path out) { Get-ChildItem -Recurse out | Select-Object FullName,Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host }
-          else { Write-Host "no out dir" }
+          if (Test-Path out) {
+            Get-ChildItem -Recurse -File out | Select-Object @{n='f';e={$_.FullName.Replace($PWD.Path+'\','')}},Length |
+              Format-Table -AutoSize | Out-String -Width 160 | Write-Host
+          }
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -71,4 +81,5 @@ jobs:
           path: |
             out/**
             AnyLaySysTest.cer
+            failures.txt
           if-no-files-found: warn

@@ -1,0 +1,116 @@
+name: build-woa-gpu-npu
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      VS_ROOT: C:\Program Files\Microsoft Visual Studio\18
+      WOA_WSL_DISTRO: Ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install WSL Ubuntu
+        shell: pwsh
+        timeout-minutes: 40
+        run: |
+          $distros = (wsl -l -q 2>$null | Out-String)
+          if ($distros -notmatch 'Ubuntu-24.04') {
+            wsl --install Ubuntu-24.04 --no-launch 2>&1 | Out-String | Write-Host
+          }
+          wsl -l -v 2>&1 | Out-String | Write-Host
+          wsl --set-default Ubuntu-24.04
+          wsl -d Ubuntu-24.04 -u root -- bash -lc "cat /etc/os-release | head -2"
+
+      - name: Install WSL build dependencies
+        shell: pwsh
+        timeout-minutes: 40
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- bash -lc @"
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang lld llvm meson ninja-build \
+            python3 python3-pip git curl ca-certificates pkg-config patch zstd xz-utils \
+            libexpat1-dev libwayland-dev glslang-tools cmake unzip zip
+          clang --version | head -1
+          meson --version
+          llvm-readobj --version | head -1
+          "@
+
+      - name: Install WDK 10.0.26100
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h')) {
+            winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent `
+              --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+          }
+
+      - name: Provide DriverKit tasks for VS 18
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin'
+          foreach ($f in 'Microsoft.DriverKit.Build.Tasks.17.0.dll','Microsoft.DriverKit.Build.Tasks.PackageVerifier.17.0.dll') {
+            $dst = Join-Path $dir ($f -replace '\.17\.0\.', '.18.0.')
+            if (-not (Test-Path $dst)) { Copy-Item (Join-Path $dir $f) $dst }
+          }
+
+      - name: Link VS 18 Insiders path
+        shell: pwsh
+        run: |
+          $msb = Get-ChildItem "$env:VS_ROOT\*\MSBuild\Current\Bin\MSBuild.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $edition = Split-Path (Split-Path (Split-Path (Split-Path $msb.FullName))) -Parent
+          $link = Join-Path $env:VS_ROOT 'Insiders'
+          if (-not (Test-Path $link)) { cmd /c mklink /J "$link" "$edition" }
+          Write-Host "link -> $edition"
+
+      - name: Create test signing certificate
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AnyLaySys Test Signing" `
+            -KeyUsage DigitalSignature -KeyExportPolicy Exportable `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
+          "WOA_SIGN_CERT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $cert | Export-Certificate -FilePath AnyLaySysTest.cer | Out-Null
+
+      - name: Build qcom-gpu
+        shell: cmd
+        timeout-minutes: 150
+        continue-on-error: true
+        run: |
+          call build.cmd qcom-gpu
+          if errorlevel 1 (echo GPU_FAILED & exit /b 1)
+
+      - name: Build qcom-npu
+        shell: cmd
+        timeout-minutes: 150
+        continue-on-error: true
+        run: |
+          call build.cmd qcom-npu
+          if errorlevel 1 (echo NPU_FAILED & exit /b 1)
+
+      - name: Collect
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path out) {
+            Get-ChildItem -Recurse -File out | Measure-Object -Property Length -Sum | % { "files=$($_.Count) bytes=$($_.Sum)" }
+            Get-ChildItem -Recurse -File out -Include *.sys,*.dll,*.exe,*.inf,*.cat | % { $_.FullName.Replace($PWD.Path+'\','') } | Select-Object -First 60
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: woa-gpu-npu
+          path: |
+            out/**
+            AnyLaySysTest.cer
+          if-no-files-found: warn

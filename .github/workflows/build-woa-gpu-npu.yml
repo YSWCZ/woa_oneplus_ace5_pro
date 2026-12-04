@@ -25,6 +25,19 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Restore build caches
+        # ccache 存编译器对象，源码树缓存省掉每次 10 分钟的 mesa 解包
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.ccache
+            out/mesa/source
+            out/mesa/vkd3d-proton-3.1
+            out/mesa/dxvk-2.7.1
+          key: woa-mesa-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            woa-mesa-${{ runner.os }}-
+
       - name: Verify patches are LF
         shell: pwsh
         run: |
@@ -68,6 +81,7 @@ jobs:
         run: |
           $script = @'
           #!/bin/bash
+          CACHE_ROOT="${1:-/mnt/d/a/woa_oneplus_ace5_pro/woa_oneplus_ace5_pro}"
           set -x
           for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do
             [ -f "$f" ] && sed -i 's/^Components: main.*/Components: main universe restricted multiverse/' "$f"
@@ -87,10 +101,32 @@ jobs:
               for d in /usr/lib/llvm-*/bin; do [ -x "$d/$b" ] && ln -sf "$d/$b" "/usr/local/bin/$b"; done
             fi
           done
-          # clang/lld 会按 argv[0] 切换到 clang-cl / lld-link 模式，缺的直接做别名
-          command -v clang-cl >/dev/null 2>&1 || ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
+          # lld 会按 argv[0] 切换成 lld-link 模式
           command -v lld-link >/dev/null 2>&1 || ln -sf "$(command -v lld)" /usr/local/bin/lld-link
-          echo "clang-cl: $(command -v clang-cl)"; echo "lld-link: $(command -v lld-link)"
+          # ---- ccache：编译对象缓存 ----
+          apt-get install -y --no-install-recommends ccache || true
+          mkdir -p /opt/ccache-real /opt/ccache-bin
+          # 真编译器放独立目录，不让 ccache 在 PATH 里绕回 wrapper
+          ln -sf "$(command -v clang)" /opt/ccache-real/clang-cl
+          ln -sf "$(command -v ccache)" /opt/ccache-bin/clang-cl
+          # 不带引号的 heredoc：$CACHE_ROOT 此时展开成绝对路径写进 wrapper，
+          # $PATH / $@ 转义后留到 wrapper 运行时展开
+          # 用 printf 而不是 heredoc：YAML 块标量里没有缩进的行会截断，heredoc 写不进去
+          printf '%s\n' \
+            '#!/bin/sh' \
+            "export CCACHE_DIR=\"$CACHE_ROOT/.ccache\"" \
+            'export CCACHE_MAXSIZE=1500M' \
+            'export CCACHE_COMPRESS=1' \
+            'export CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime,time_macros' \
+            'export PATH=/opt/ccache-real:$PATH' \
+            'exec /opt/ccache-bin/clang-cl "$@"' > /usr/local/bin/clang-cl
+          chmod +x /usr/local/bin/clang-cl
+          echo "clang-cl: $(command -v clang-cl) -> ccache"
+          # 自测：同一份源码编两次，第二次应该是 cache hit
+          printf 'int main(void){return 0;}\n' > /tmp/cctest.c
+          /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest.obj >/dev/null 2>&1 || echo "cctest compile FAILED"
+          /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest2.obj >/dev/null 2>&1 || true
+          CCACHE_DIR="$CACHE_ROOT/.ccache" ccache -s 2>/dev/null | head -8 || true
           # Mesa 26.2 的 meson 找的是 'python'（>=3.10），Ubuntu 只提供 python3
           command -v python >/dev/null 2>&1 || ln -sf /usr/bin/python3 /usr/local/bin/python
           python -c 'import sys; print("python", sys.version.split()[0])'
@@ -106,7 +142,9 @@ jobs:
           $text = ($script -replace "`r`n", "`n").TrimEnd() + "`n"
           [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
           $linux = "/mnt/" + $path.Substring(0,1).ToLower() + ($path.Substring(2) -replace '\\','/')
-          wsl -d Ubuntu-24.04 -u root -- bash $linux
+          $cacheRoot = "/mnt/" + $env:GITHUB_WORKSPACE.Substring(0,1).ToLower() + ($env:GITHUB_WORKSPACE.Substring(2) -replace '\\','/')
+          Write-Host "cache root: $cacheRoot"
+          wsl -d Ubuntu-24.04 -u root -- bash $linux "$cacheRoot"
           if ($LASTEXITCODE -ne 0) { Write-Error "dependency install failed: $LASTEXITCODE"; exit 1 }
 
       - name: Install WDK 10.0.26100
@@ -181,6 +219,15 @@ jobs:
             Write-Host "exit=$LASTEXITCODE"
             & $st verify /pa /v $f.FullName
           }
+
+      - name: ccache 命中率
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = "$env:GITHUB_WORKSPACE/.ccache"
+          $linux = "/mnt/" + $p.Substring(0,1).ToLower() + ($p.Substring(2) -replace '\\','/')
+          wsl -d Ubuntu-24.04 -u root -- env CCACHE_DIR=$linux ccache -s
 
       - name: Collect
         if: always()

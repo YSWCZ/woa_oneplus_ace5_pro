@@ -16,16 +16,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install WDK 10.0.26100
+      - name: Install WDK 10.0.26100 (nuget)
         shell: pwsh
+        timeout-minutes: 20
         run: |
-          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h')) {
-            winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent `
-              --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+          # winget 装 WDK 要拉 1GB+ 安装包，在 runner 上经常 20 分钟还没完；
+          # nuget 版同样内容只有 ~150MB，直接铺到 Windows Kits 目录即可。
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          if (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h") { Write-Host "WDK already present"; exit 0 }
+          New-Item -ItemType Directory -Force -Path $kits | Out-Null
+          $ver = '10.0.26100.6584'
+          foreach ($arch in 'arm64','x64') {
+            $pkg = "microsoft.windows.wdk.$arch"
+            $url = "https://api.nuget.org/v3-flatcontainer/$pkg/$ver/$pkg.$ver.nupkg"
+            $zip = Join-Path $env:RUNNER_TEMP "wdk-$arch.zip"
+            curl.exe -sSL --retry 3 -o $zip $url
+            if (-not (Test-Path $zip)) { Write-Error "download failed: $arch"; exit 1 }
+            "downloaded $arch : {0:N0} bytes" -f (Get-Item $zip).Length
+            $ex = Join-Path $env:RUNNER_TEMP "wdk-$arch"
+            Expand-Archive -Path $zip -DestinationPath $ex -Force
+            # nupkg 内 c\ 对应 Windows Kits\10\ 结构
+            cmd /c robocopy "$ex\c" "$kits" /E /NFL /NDL /NJH /NJS /NODD /R:1 /W:1
           }
-          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h')) {
-            Write-Error "WDK headers missing"; exit 1
-          }
+          if (-not (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")) { Write-Error "WDK headers still missing"; exit 1 }
+          if (-not (Test-Path "$kits\build\10.0.26100.0\WindowsDriver.common.targets")) { Write-Error "WDK build targets missing"; exit 1 }
+          "WDK ok: " + (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")
 
       - name: Provide DriverKit tasks for VS 18
         shell: pwsh

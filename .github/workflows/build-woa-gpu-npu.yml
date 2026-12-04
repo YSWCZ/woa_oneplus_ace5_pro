@@ -128,9 +128,17 @@ jobs:
           # ccache 包一层会让 clang-cl 丢掉 -fuse-ld=lld，回落到 GNU ld
           # （报 "unable to disambiguate: -nologo"），meson 因此判定编译器不可用。
           # 先把编译跑通，缓存只保留源码树：
+          # meson 的 rc 预处理把 -I 路径连引号一起传给 clang-cl，
+          # 带空格的 SDK 路径因此失效（zlib1.rc 找不到 winver.h）。
+          # 用 INCLUDE 环境变量兜底：先建无空格软链，再在 wrapper 里导出。
+          ln -sfn "/mnt/c/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0" /opt/winsdk
           rm -f /usr/local/bin/clang-cl
-          ln -sfn /usr/lib/llvm-22/bin/clang-cl /usr/local/bin/clang-cl
-          echo "clang-cl: $(readlink -f /usr/local/bin/clang-cl)"
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'export INCLUDE="/opt/winsdk/ucrt;/opt/winsdk/shared;/opt/winsdk/um;/opt/winsdk/winrt"' \
+            'exec /usr/lib/llvm-22/bin/clang-cl "$@"' > /usr/local/bin/clang-cl
+          chmod +x /usr/local/bin/clang-cl
+          echo "clang-cl wrapper + INCLUDE ready: $(ls /opt/winsdk/um/winver.h)"
           echo "== meson compiler probe =="
           timeout 60 clang-cl --version 2>&1 | head -3
           CCACHE_DIR=/root/.ccache ccache -s 2>/dev/null | head -8 || true

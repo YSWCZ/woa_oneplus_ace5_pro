@@ -66,10 +66,13 @@ jobs:
           $tar = Join-Path $env:RUNNER_TEMP 'gpu-umd.tar.gz'
           Invoke-WebRequest -Uri $url -OutFile $tar -UseBasicParsing
           "downloaded: {0:N0} bytes" -f (Get-Item $tar).Length
-          $dst = 'out\mesa\umd-package'
+          # Windows 自带 bsdtar 对 -C 需要绝对路径
+          $dst = Join-Path $env:GITHUB_WORKSPACE 'out\mesa\umd-package'
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
           tar -xzf $tar -C $dst
           if ($LASTEXITCODE -ne 0) { Write-Error "tar failed"; exit 1 }
+          Write-Host "extracted: $((Get-ChildItem $dst).Count) entries"
+          Get-ChildItem $dst | Select-Object -First 5 Name
           Get-ChildItem $dst | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 120 | Write-Host
           foreach ($f in 'a830_umd.dll','a830_umd_arm64.dll','a830_gl_arm64.dll','vulkan_freedreno.dll',
                          'd3d12.dll','qcom_d3d12_arm64.dll','qcom_dxgi_arm64.dll') {

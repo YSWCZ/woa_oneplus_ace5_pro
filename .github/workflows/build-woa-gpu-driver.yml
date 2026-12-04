@@ -1,0 +1,124 @@
+name: build-woa-gpu-driver
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-woa-gpu-driver.yml'
+
+jobs:
+  gpu:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      VS_ROOT: C:\Program Files\Microsoft Visual Studio\18
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install WDK 10.0.26100
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h')) {
+            winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent `
+              --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+          }
+          if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\ntddk.h')) {
+            Write-Error "WDK headers missing"; exit 1
+          }
+
+      - name: Provide DriverKit tasks for VS 18
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin'
+          foreach ($f in 'Microsoft.DriverKit.Build.Tasks.17.0.dll','Microsoft.DriverKit.Build.Tasks.PackageVerifier.17.0.dll') {
+            $dst = Join-Path $dir ($f -replace '\.17\.0\.', '.18.0.')
+            if (-not (Test-Path $dst)) { Copy-Item (Join-Path $dir $f) $dst }
+          }
+
+      - name: Link VS 18 Insiders path
+        shell: pwsh
+        run: |
+          $msb = Get-ChildItem "$env:VS_ROOT\*\MSBuild\Current\Bin\MSBuild.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msb) { Write-Error "no MSBuild"; exit 1 }
+          $edition = Split-Path (Split-Path (Split-Path (Split-Path $msb.FullName))) -Parent
+          $link = Join-Path $env:VS_ROOT 'Insiders'
+          if (-not (Test-Path $link)) { cmd /c mklink /J "$link" "$edition" }
+
+      - name: Create test signing certificate
+        shell: pwsh
+        run: |
+          # Subject 必须与 qcom_gpu 的 INF/包清单发布者一致
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AnyLaySys" `
+            -KeyUsage DigitalSignature -KeyExportPolicy Exportable `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
+          "WOA_SIGN_CERT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $cer = $cert | Export-Certificate -FilePath AnyLaySysTest.cer
+          Get-Item AnyLaySysTest.cer | % { $_.FullName }
+
+      - name: Stage prebuilt UMD renderer
+        shell: pwsh
+        run: |
+          # UMD (a830_umd/gl/vulkan_freedreno/d3d12/dxgi) 由 Linux 侧 clang 交叉编译产生，
+          # 存放在本仓库的 release 资产里（12MB），这里铺到 build.cmd 期望的 out/mesa/umd-package。
+          $url = 'https://github.com/YSWCZ/woa_oneplus_ace5_pro/releases/download/gpu-umd-20261204/gpu-umd.tar.gz'
+          $tar = Join-Path $env:RUNNER_TEMP 'gpu-umd.tar.gz'
+          Invoke-WebRequest -Uri $url -OutFile $tar -UseBasicParsing
+          "downloaded: {0:N0} bytes" -f (Get-Item $tar).Length
+          $dst = 'out\mesa\umd-package'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          tar -xzf $tar -C $dst
+          if ($LASTEXITCODE -ne 0) { Write-Error "tar failed"; exit 1 }
+          Get-ChildItem $dst | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 120 | Write-Host
+          foreach ($f in 'a830_umd.dll','a830_umd_arm64.dll','a830_gl_arm64.dll','vulkan_freedreno.dll',
+                         'd3d12.dll','qcom_d3d12_arm64.dll','qcom_dxgi_arm64.dll') {
+            if (-not (Test-Path (Join-Path $dst $f))) { Write-Error "missing $f"; exit 1 }
+          }
+
+      - name: Patch build.cmd to reuse prebuilt renderer
+        shell: pwsh
+        run: |
+          # build.cmd 里 qcom-gpu 会先调 :build_gpu_renderer（需要 WSL + Linux 工具链）。
+          # 这里把那两行换成 rem，让它直接用 prebuilt 的 UMD。
+          $p = 'build.cmd'
+          $t = [IO.File]::ReadAllText($p)
+          $old = "if defined GPU_PACKAGE call :build_gpu_renderer`r`nif errorlevel 1 exit /b 1`r`n"
+          if (-not $t.Contains($old)) {
+            $old = $old -replace "`r`n", "`n"
+            $t = $t -replace "`r`n", "`n"
+          }
+          if (-not $t.Contains($old)) { Write-Error "pattern not found in build.cmd"; exit 1 }
+          $new = "rem [ci] reuse prebuilt UMD from prebuilt\gpu`n"
+          $t = $t.Replace($old, $new)
+          [IO.File]::WriteAllText($p, $t, [Text.UTF8Encoding]::new($false))
+          Select-String -Path $p -Pattern 'prebuilt UMD' | % { $_.Line.Trim() }
+
+      - name: Build qcom-gpu driver package
+        shell: cmd
+        timeout-minutes: 120
+        run: |
+          call build.cmd qcom-gpu
+          if errorlevel 1 (echo GPU_DRIVER_FAILED & exit /b 1)
+
+      - name: Inspect package
+        if: always()
+        shell: pwsh
+        run: |
+          $d = 'out\drv\qcom-gpu'
+          if (Test-Path $d) {
+            Get-ChildItem $d | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 120 | Write-Host
+            foreach ($f in Get-ChildItem $d -Filter *.sys) {
+              $sig = Get-AuthenticodeSignature $f.FullName
+              "$($f.Name): $($sig.Status)"
+            }
+          } else { Write-Host "no out\drv\qcom-gpu" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: woa-gpu-driver
+          path: |
+            out/drv/qcom-gpu/**
+            AnyLaySysTest.cer
+          if-no-files-found: warn

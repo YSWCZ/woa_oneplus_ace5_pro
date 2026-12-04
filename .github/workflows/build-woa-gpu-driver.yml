@@ -36,11 +36,15 @@ jobs:
             $ex = Join-Path $env:RUNNER_TEMP "wdk-$arch"
             Expand-Archive -Path $zip -DestinationPath $ex -Force
             # nupkg 内 c\ 对应 Windows Kits\10\ 结构
-            cmd /c robocopy "$ex\c" "$kits" /E /NFL /NDL /NJH /NJS /NODD /R:1 /W:1
+            # robocopy 成功时返回 1（有文件被复制），pwsh 会把它当成失败退出码
+          cmd /c robocopy "$ex\c" "$kits" /E /NFL /NDL /NJH /NJS /NODD /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { Write-Error "robocopy failed: $LASTEXITCODE"; exit 1 }
+          $global:LASTEXITCODE = 0
           }
           if (-not (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")) { Write-Error "WDK headers still missing"; exit 1 }
           if (-not (Test-Path "$kits\build\10.0.26100.0\WindowsDriver.common.targets")) { Write-Error "WDK build targets missing"; exit 1 }
           "WDK ok: " + (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")
+          exit 0
 
       - name: Provide DriverKit tasks for VS 18
         shell: pwsh

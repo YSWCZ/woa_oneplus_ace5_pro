@@ -111,9 +111,13 @@ jobs:
           python -c 'import sys, mako, yaml; print("mako", mako.__version__, "pyyaml", yaml.__version__, "python", sys.version.split()[0])'
           export LLVM_BIN=/usr/lib/llvm-22/bin
           $LLVM_BIN/clang --version | head -1
-          for b in clang clang++ clang-cl lld lld-link llvm-rc llvm-readobj llvm-lib llvm-strip llvm-objcopy llvm-ar llvm-ranlib; do
+          for b in clang clang++ lld lld-link llvm-rc llvm-readobj llvm-lib llvm-strip llvm-objcopy llvm-ar llvm-ranlib; do
             [ -x "$LLVM_BIN/$b" ] && ln -sf "$LLVM_BIN/$b" "/usr/local/bin/$b"
           done
+          # clang-cl 单独处理：它会变成 ccache wrapper，
+          # 之前先软链再 printf 重定向，会顺着软链把真正的 clang-cl 二进制覆盖成脚本，
+          # 导致 wrapper -> ccache -> 真编译器(其实是wrapper) 无限递归，
+          # 表现出来就是编译卡死 120 秒超时、ccache 统计全是 0。
           command -v clang; clang --version | head -1
           for b in llvm-readobj llvm-lib llvm-strip llvm-objcopy; do
             if ! command -v $b >/dev/null 2>&1; then
@@ -133,8 +137,11 @@ jobs:
             echo "restoring ccache from tar"
             timeout 300 tar -xf "$CACHE_ROOT/.ccache/ccache.tar" -C /root || echo "ccache restore skipped"
           fi
-          REAL_CC=/usr/lib/llvm-22/bin/clang-cl
+          install -d /opt/realcc
+          ln -sfn /usr/lib/llvm-22/bin/clang-cl /opt/realcc/clang-cl
+          REAL_CC=/opt/realcc/clang-cl
           test -x "$REAL_CC" || REAL_CC=/usr/lib/llvm-22/bin/clang
+          rm -f /usr/local/bin/clang-cl
           printf '%s\n' \
             '#!/bin/sh' \
             'export CCACHE_DIR=/root/.ccache' \
@@ -144,6 +151,7 @@ jobs:
             "exec /usr/bin/ccache $REAL_CC \"\\$@\"" > /usr/local/bin/clang-cl
           chmod +x /usr/local/bin/clang-cl
           echo "clang-cl: $(command -v clang-cl) -> ccache"
+          echo "real cc: $(readlink -f /opt/realcc/clang-cl) size=$(stat -c%s /opt/realcc/clang-cl) type=$(file -b /opt/realcc/clang-cl | cut -d, -f1)"
           # 自测：同一份源码编两次，第二次应该是 cache hit
           printf 'int main(void){return 0;}\n' > /tmp/cctest.c
           timeout 120 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest.obj >/dev/null 2>&1 || echo "cctest compile FAILED"

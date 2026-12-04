@@ -78,6 +78,20 @@ jobs:
                          'd3d12.dll','qcom_d3d12_arm64.dll','qcom_dxgi_arm64.dll') {
             if (-not (Test-Path (Join-Path $dst $f))) { Write-Error "missing $f"; exit 1 }
           }
+          # build.cmd 还要求 UMD 包里带 VC 运行时 DLL（原流程由 WSL 从 redist 复制）
+          $crtDirs = Get-ChildItem "$env:VS_ROOT\*\VC\Redist\MSVC" -Directory -ErrorAction SilentlyContinue |
+                     Sort-Object Name | Select-Object -Last 1
+          if (-not $crtDirs) { Write-Error "VC redist not found"; exit 1 }
+          $crt = Join-Path $crtDirs.FullName 'arm64'
+          $crt = Get-ChildItem $crt -Directory | Select-Object -First 1
+          Write-Host "redist: $($crt.FullName)"
+          foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            $src = Join-Path $crt.FullName $dll
+            if (Test-Path $src) { Copy-Item $src $dst; Write-Host "copied $dll" } else { Write-Host "absent $dll" }
+          }
+          foreach ($dll in 'msvcp140.dll','vcruntime140.dll') {
+            if (-not (Test-Path (Join-Path $dst $dll))) { Write-Error "missing $dll"; exit 1 }
+          }
 
       - name: Patch build.cmd to reuse prebuilt renderer
         shell: pwsh

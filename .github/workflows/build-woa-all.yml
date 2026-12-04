@@ -1,0 +1,284 @@
+name: build-woa-all
+
+# 一张证书签完 17 个组件（15 基础驱动 + GPU + NPU），产出可直接安装的单包。
+# GPU 的 UMD 运行时由 Linux 侧 clang 交叉编译，作为 release 资产预置（见 gpu-umd-* tag）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-woa-all.yml'
+
+env:
+  VS_ROOT: C:\Program Files\Microsoft Visual Studio\18
+  WOA_WSL_DISTRO: Ubuntu-24.04
+  WSLENV: WOA_SIGN_CERT
+  # 预编译的 Adreno UMD（a830_umd/gl/vulkan_freedreno/vkd3d/dxgi）
+  UMD_URL: https://github.com/YSWCZ/woa_oneplus_ace5_pro/releases/download/gpu-umd-20261204/gpu-umd.tar.gz
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---------- 环境 ----------
+      - name: Install WDK 10.0.26100 (nuget)
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          if (-not (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")) {
+            New-Item -ItemType Directory -Force -Path $kits | Out-Null
+            $ver = '10.0.26100.6584'
+            foreach ($arch in 'arm64','x64') {
+              $pkg = "microsoft.windows.wdk.$arch"
+              $zip = Join-Path $env:RUNNER_TEMP "wdk-$arch.zip"
+              curl.exe -sSL --retry 3 -o $zip "https://api.nuget.org/v3-flatcontainer/$pkg/$ver/$pkg.$ver.nupkg"
+              "downloaded $arch : {0:N0} bytes" -f (Get-Item $zip).Length
+              $ex = Join-Path $env:RUNNER_TEMP "wdk-$arch"
+              Expand-Archive -Path $zip -DestinationPath $ex -Force
+              cmd /c robocopy "$ex\c" "$kits" /E /NFL /NDL /NJH /NJS /NODD /R:1 /W:1
+              # robocopy 成功返回 1，pwsh 会当失败
+              if ($LASTEXITCODE -ge 8) { Write-Error "robocopy failed: $LASTEXITCODE"; exit 1 }
+              $global:LASTEXITCODE = 0
+            }
+          }
+          # nupkg 只有 ARM64/x64 的宿主工具，MSBuild 按 bin\<ver>\x86 找 stampinf.exe
+          $bin = "$kits\bin\10.0.26100.0"
+          New-Item -ItemType Directory -Force -Path "$bin\x86" | Out-Null
+          foreach ($t in 'stampinf.exe','wmimofck.exe','Inf2Cat.exe','signtool.exe') {
+            $s = Join-Path $bin "x64\$t"; $d = Join-Path $bin "x86\$t"
+            if ((Test-Path $s) -and -not (Test-Path $d)) { Copy-Item $s $d }
+          }
+          foreach ($need in "$kits\Include\10.0.26100.0\km\ntddk.h", "$bin\x86\stampinf.exe",
+                           "$kits\build\10.0.26100.0\WindowsDriver.common.targets") {
+            if (-not (Test-Path $need)) { Write-Error "missing $need"; exit 1 }
+          }
+          "WDK ready"
+
+      - name: Provide DriverKit tasks for VS 18
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\bin'
+          foreach ($f in 'Microsoft.DriverKit.Build.Tasks.17.0.dll','Microsoft.DriverKit.Build.Tasks.PackageVerifier.17.0.dll') {
+            $dst = Join-Path $dir ($f -replace '\.17\.0\.', '.18.0.')
+            if (-not (Test-Path $dst)) { Copy-Item (Join-Path $dir $f) $dst }
+          }
+
+      - name: Link VS 18 Insiders path
+        shell: pwsh
+        run: |
+          $msb = Get-ChildItem "$env:VS_ROOT\*\MSBuild\Current\Bin\MSBuild.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msb) { Write-Error "no MSBuild under $env:VS_ROOT"; exit 1 }
+          $edition = Split-Path (Split-Path (Split-Path (Split-Path $msb.FullName))) -Parent
+          $link = Join-Path $env:VS_ROOT 'Insiders'
+          if (-not (Test-Path $link)) { cmd /c mklink /J "$link" "$edition" }
+          Write-Host "link -> $edition"
+
+      # ---------- 单一测试证书 ----------
+      - name: Create signing certificate
+        shell: pwsh
+        run: |
+          # Subject 必须与 qcom_gpu.inf / AppxManifest 的 Publisher 一致，否则 MSIX 报
+          # SignerSign() failed 0x8007000b
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=AnyLaySys" `
+            -KeyUsage DigitalSignature -KeyExportPolicy Exportable `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
+          "WOA_SIGN_CERT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $cert | Export-Certificate -FilePath AnyLaySysTest.cer | Out-Null
+          $cer = (Resolve-Path AnyLaySysTest.cer).Path
+          foreach ($store in 'TrustedPeople','Root') {
+            try { Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null } catch {}
+          }
+          Write-Host "thumbprint: $($cert.Thumbprint)"
+
+      # ---------- WSL（NPU 的构建脚本在 WSL 里编排） ----------
+      - name: Install WSL Ubuntu
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $cfg = "[wsl2]`nmemory=8GB`nprocessors=4`nswap=4GB`n"
+          [IO.File]::WriteAllText((Join-Path $env:USERPROFILE '.wslconfig'), $cfg, [Text.UTF8Encoding]::new($false))
+          wsl --shutdown
+          $d = (wsl -l -q 2>$null | Out-String)
+          if ($d -notmatch 'Ubuntu-24.04') { wsl --install Ubuntu-24.04 --no-launch 2>&1 | Out-String | Write-Host }
+          wsl --set-default Ubuntu-24.04
+          wsl --shutdown
+          wsl -d Ubuntu-24.04 -u root -- bash -lc "cat /etc/os-release | head -2"
+
+      - name: Install WSL deps
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $script = @'
+          #!/bin/bash
+          set -e
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$f" ] && sed -i 's/^Components: main.*/Components: main universe restricted multiverse/' "$f"
+          done
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
+            cmake ninja-build build-essential unzip zip curl ca-certificates git || true
+          python3 --version
+          cmake --version | head -1
+          '@
+          $p = Join-Path $env:RUNNER_TEMP 'wsl-deps.sh'
+          [IO.File]::WriteAllText($p, ($script -replace "`r`n","`n"), [Text.UTF8Encoding]::new($false))
+          $linux = "/mnt/" + $p.Substring(0,1).ToLower() + ($p.Substring(2) -replace '\\','/')
+          wsl -d Ubuntu-24.04 -u root -- bash $linux
+          if ($LASTEXITCODE -ne 0) { Write-Error "wsl deps failed: $LASTEXITCODE"; exit 1 }
+
+      # ---------- 预编译 GPU UMD ----------
+      - name: Stage prebuilt UMD
+        shell: pwsh
+        run: |
+          $tar = Join-Path $env:RUNNER_TEMP 'gpu-umd.tar.gz'
+          Invoke-WebRequest -Uri $env:UMD_URL -OutFile $tar -UseBasicParsing
+          "downloaded {0:N0} bytes" -f (Get-Item $tar).Length
+          $umd = Join-Path $env:GITHUB_WORKSPACE 'out\mesa\umd-package'
+          New-Item -ItemType Directory -Force -Path $umd | Out-Null
+          tar -xzf $tar -C $umd
+          if ($LASTEXITCODE -ne 0) { Write-Error "tar failed"; exit 1 }
+
+          # build.cmd 的 :build_gpu_renderer 会复制 VC 运行时，这里先行补齐
+          $msvcp = Get-ChildItem "$env:VS_ROOT" -Recurse -Filter 'msvcp140.dll' -ErrorAction SilentlyContinue |
+                   Where-Object { $_.FullName -like '*arm64*' } | Select-Object -First 1
+          if ($msvcp) {
+            foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+              $s = Join-Path $msvcp.DirectoryName $dll
+              if (Test-Path $s) { Copy-Item $s $umd -Force }
+            }
+            Write-Host "CRT from $($msvcp.DirectoryName)"
+          }
+          # 原流程里 vkd3d/dxgi 直接输出到 out\drv\qcom-gpu，签名步骤依赖它们在那里
+          $dst = Join-Path $env:GITHUB_WORKSPACE 'out\drv\qcom-gpu'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          foreach ($f in 'd3d12.dll','qcom_d3d12_arm64.dll','qcom_d3d12_x64.dll',
+                         'qcom_d3d12core_arm64.dll','qcom_d3d12core_x64.dll',
+                         'qcom_dxgi_arm64.dll','qcom_dxgi_x64.dll') {
+            Copy-Item (Join-Path $umd $f) $dst -Force
+          }
+          foreach ($f in 'a830_umd.dll','a830_gl_arm64.dll','vulkan_freedreno.dll','msvcp140.dll') {
+            if (-not (Test-Path (Join-Path $umd $f))) { Write-Error "UMD missing $f"; exit 1 }
+          }
+          Write-Host "UMD: $((Get-ChildItem $umd).Count) files"
+
+      - name: Skip GPU renderer build
+        shell: pwsh
+        run: |
+          # UMD 已经是预编译的，跳过 :build_gpu_renderer（它需要 WSL + Linux 交叉工具链）
+          $p = 'build.cmd'
+          $t = ([IO.File]::ReadAllText($p)) -replace "`r`n", "`n"
+          $old = "if defined GPU_PACKAGE call :build_gpu_renderer`nif errorlevel 1 exit /b 1`n"
+          if (-not $t.Contains($old)) { Write-Error "pattern not found"; exit 1 }
+          $t = $t.Replace($old, "rem [ci] reuse prebuilt UMD from release`n")
+          [IO.File]::WriteAllText($p, $t, [Text.UTF8Encoding]::new($false))
+          Select-String -Path $p -Pattern 'reuse prebuilt UMD' | % { $_.Line.Trim() }
+
+      # ---------- 全量构建 ----------
+      - name: Build all components
+        shell: cmd
+        timeout-minutes: 150
+        run: |
+          call build.cmd all
+          if errorlevel 1 (echo WOA_ALL_FAILED & exit /b 1)
+
+      # ---------- 汇总单包 ----------
+      - name: Assemble installer package
+        if: always()
+        shell: pwsh
+        run: |
+          $out = 'dist\woa-oneplus-ace5pro'
+          New-Item -ItemType Directory -Force -Path "$out\drivers" | Out-Null
+          $drv = 'out\drv'
+          if (-not (Test-Path $drv)) { Write-Error "no drivers built"; exit 1 }
+          $count = 0
+          foreach ($d in Get-ChildItem $drv -Directory) {
+            $target = Join-Path "$out\drivers" $d.Name
+            New-Item -ItemType Directory -Force -Path $target | Out-Null
+            Copy-Item "$($d.FullName)\*" $target -Recurse -Force
+            $count++
+          }
+          Copy-Item AnyLaySysTest.cer $out -Force
+          Write-Host "packaged $count driver folders"
+          Get-ChildItem "$out\drivers" | % {
+            $sys = (Get-ChildItem $_.FullName -Filter *.sys -Recurse | Measure-Object).Count
+            $inf = (Get-ChildItem $_.FullName -Filter *.inf -Recurse | Measure-Object).Count
+            $cat = (Get-ChildItem $_.FullName -Filter *.cat -Recurse | Measure-Object).Count
+            "{0,-16} sys={1} inf={2} cat={3}" -f $_.Name, $sys, $inf, $cat
+          }
+
+      - name: Verify signatures
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem dist -Recurse -Include *.sys,*.cat,*.msix) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            $rel = $f.FullName.Replace((Resolve-Path dist).Path + '\', '')
+            "{0,-60} {1}" -f $rel, $s.Status
+          }
+
+      - name: Write install notes
+        if: always()
+        shell: pwsh
+        run: |
+          $out = 'dist\woa-oneplus-ace5pro'
+          $cer = (Get-ChildItem dist -Recurse -Filter *.cer | Select-Object -First 1).Name
+          $lines = @(
+            'OnePlus Ace 5 Pro (PKR110 / SM8750) - Windows on ARM 驱动包',
+            '============================================================',
+            "构建: GitHub Actions run $($env:GITHUB_RUN_ID)",
+            "证书: $cer  (测试签名, Subject=CN=AnyLaySys)",
+            '',
+            '安装前提',
+            '--------',
+            '1. 已通过 UEFI (hummer.img) 引导并进入 Windows 11 ARM64',
+            '2. 开启测试签名模式后重启:',
+            '     bcdedit /set testsigning on',
+            '3. 导入证书（管理员 PowerShell）:',
+            "     Import-Certificate -FilePath .\$cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople",
+            "     Import-Certificate -FilePath .\$cer -CertStoreLocation Cert:\LocalMachine\Root",
+            '',
+            '安装顺序',
+            '--------',
+            '先装基础驱动，再装 GPU / NPU（GPU 与 NPU 的固件鉴权依赖 ACPI 节点和驱动包路径）。',
+            '',
+            '  Get-ChildItem .\drivers -Directory | ForEach-Object {',
+            "    pnputil /add-driver (Join-Path $($_.FullName) '*.inf') /subdirs /install",
+            '  }',
+            '',
+            'NPU 的 ONNX 执行提供程序是 MSIX，需另行安装:',
+            '  Add-AppxPackage .\drivers\qcom-npu\qcom_npu_ep.msix',
+            '',
+            '注意事项',
+            '--------',
+            '- 全部为自签测试签名，未使用微软正式签名链',
+            '- 未在真机上验证过（仅完成构建与签名）',
+            '- qcom-gpu 的 UMD 运行时（a830_umd / a830_gl / vulkan_freedreno /',
+            '  vkd3d / dxgi）由 clang 交叉编译，随包提供'
+          )
+          $lines -join "`n" | Out-File -FilePath "$out\INSTALL.txt" -Encoding utf8
+          Write-Host "INSTALL.txt written ($($lines.Count) lines)"
+
+      - name: Pack
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path dist) {
+            Compress-Archive -Path 'dist\woa-oneplus-ace5pro' -DestinationPath 'woa-ace5pro-drivers.zip' -Force
+            "zip: {0:N0} bytes" -f (Get-Item woa-ace5pro-drivers.zip).Length
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: woa-all
+          path: |
+            dist/**
+            woa-ace5pro-drivers.zip
+          if-no-files-found: warn

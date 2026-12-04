@@ -121,22 +121,19 @@ jobs:
             fi
           done
           # ---- ccache：编译对象缓存 ----
+          # 之前用「PATH 里放假 clang-cl 让 ccache 自己去找真编译器」的做法失败：
+          # ccache 在 PATH 里找到 /opt/ccache-real/clang-cl 后又绕回了 wrapper，
+          # 报 "Argument list too long"。改成显式传编译器给 ccache，不依赖 PATH 搜索。
           apt-get install -y --no-install-recommends ccache || true
-          mkdir -p /opt/ccache-real /opt/ccache-bin
-          # 真编译器放独立目录，不让 ccache 在 PATH 里绕回 wrapper
-          ln -sf /usr/local/bin/clang /opt/ccache-real/clang-cl
-          ln -sf "$(command -v ccache)" /opt/ccache-bin/clang-cl
-          # 不带引号的 heredoc：$CACHE_ROOT 此时展开成绝对路径写进 wrapper，
-          # $PATH / $@ 转义后留到 wrapper 运行时展开
-          # 用 printf 而不是 heredoc：YAML 块标量里没有缩进的行会截断，heredoc 写不进去
+          REAL_CC=/usr/lib/llvm-22/bin/clang-cl
+          test -x "$REAL_CC" || REAL_CC=/usr/lib/llvm-22/bin/clang
           printf '%s\n' \
             '#!/bin/sh' \
             "export CCACHE_DIR=\"$CACHE_ROOT/.ccache\"" \
             'export CCACHE_MAXSIZE=1500M' \
             'export CCACHE_COMPRESS=1' \
             'export CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime,time_macros' \
-            'export PATH=/opt/ccache-real:$PATH' \
-            'exec /opt/ccache-bin/clang-cl "$@"' > /usr/local/bin/clang-cl
+            "exec /usr/bin/ccache $REAL_CC \"\\$@\"" > /usr/local/bin/clang-cl
           chmod +x /usr/local/bin/clang-cl
           echo "clang-cl: $(command -v clang-cl) -> ccache"
           # 自测：同一份源码编两次，第二次应该是 cache hit

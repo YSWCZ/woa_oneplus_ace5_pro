@@ -125,11 +125,19 @@ jobs:
           # ccache 在 PATH 里找到 /opt/ccache-real/clang-cl 后又绕回了 wrapper，
           # 报 "Argument list too long"。改成显式传编译器给 ccache，不依赖 PATH 搜索。
           apt-get install -y --no-install-recommends ccache || true
+          # ccache 目录必须放在 WSL 原生 ext4 上：/mnt/d 是 9p/drvfs，
+          # 单文件编译实测要 90 秒以上，还会在文件锁上整个卡死（曾跑满 40 分钟超时）。
+          # 跨运行持久化用 tar 打包，由 actions/cache 存 Windows 侧的 .ccache/ccache.tar。
+          mkdir -p /root/.ccache
+          if [ -f "$CACHE_ROOT/.ccache/ccache.tar" ]; then
+            echo "restoring ccache from tar"
+            timeout 300 tar -xf "$CACHE_ROOT/.ccache/ccache.tar" -C /root || echo "ccache restore skipped"
+          fi
           REAL_CC=/usr/lib/llvm-22/bin/clang-cl
           test -x "$REAL_CC" || REAL_CC=/usr/lib/llvm-22/bin/clang
           printf '%s\n' \
             '#!/bin/sh' \
-            "export CCACHE_DIR=\"$CACHE_ROOT/.ccache\"" \
+            'export CCACHE_DIR=/root/.ccache' \
             'export CCACHE_MAXSIZE=1500M' \
             'export CCACHE_COMPRESS=1' \
             'export CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime,time_macros' \
@@ -138,9 +146,9 @@ jobs:
           echo "clang-cl: $(command -v clang-cl) -> ccache"
           # 自测：同一份源码编两次，第二次应该是 cache hit
           printf 'int main(void){return 0;}\n' > /tmp/cctest.c
-          /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest.obj >/dev/null 2>&1 || echo "cctest compile FAILED"
-          /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest2.obj >/dev/null 2>&1 || true
-          CCACHE_DIR="$CACHE_ROOT/.ccache" ccache -s 2>/dev/null | head -8 || true
+          timeout 120 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest.obj >/dev/null 2>&1 || echo "cctest compile FAILED"
+          timeout 120 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest2.obj >/dev/null 2>&1 || true
+          CCACHE_DIR=/root/.ccache ccache -s 2>/dev/null | head -8 || true
           # Mesa 26.2 的 meson 找的是 'python'（>=3.10），已在上方指向 venv
           python -c 'import sys; print("python", sys.version.split()[0])'
           echo "--- versions ---"
@@ -250,7 +258,9 @@ jobs:
         run: |
           $p = "$env:GITHUB_WORKSPACE/.ccache"
           $linux = "/mnt/" + $p.Substring(0,1).ToLower() + ($p.Substring(2) -replace '\\','/')
-          wsl -d Ubuntu-24.04 -u root -- env CCACHE_DIR=$linux ccache -s
+          wsl -d Ubuntu-24.04 -u root -- env CCACHE_DIR=/root/.ccache ccache -s
+          wsl -d Ubuntu-24.04 -u root -- bash -lc "mkdir -p $linux && timeout 600 tar -cf $linux/ccache.tar -C /root .ccache && ls -lh $linux/ccache.tar"
+
 
       - name: Collect
         if: always()

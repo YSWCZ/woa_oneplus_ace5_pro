@@ -154,8 +154,11 @@ jobs:
           echo "real cc: $(readlink -f /opt/realcc/clang-cl) size=$(stat -c%s /opt/realcc/clang-cl) type=$(file -b /opt/realcc/clang-cl | cut -d, -f1)"
           # 自测：同一份源码编两次，第二次应该是 cache hit
           printf 'int main(void){return 0;}\n' > /tmp/cctest.c
-          timeout 120 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest.obj >/dev/null 2>&1 || echo "cctest compile FAILED"
-          timeout 120 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest2.obj >/dev/null 2>&1 || true
+          echo "== direct (no ccache) =="
+          timeout 60 /opt/realcc/clang-cl /c /tmp/cctest.c -Fo/tmp/direct.obj 2>&1 | tail -5 || echo "direct rc=$?"
+          echo "== via ccache wrapper =="
+          timeout 60 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/via.obj 2>&1 | tail -8 || echo "via rc=$?"
+          ls -l /tmp/direct.obj /tmp/via.obj 2>&1 | head -3
           CCACHE_DIR=/root/.ccache ccache -s 2>/dev/null | head -8 || true
           # Mesa 26.2 的 meson 找的是 'python'（>=3.10），已在上方指向 venv
           python -c 'import sys; print("python", sys.version.split()[0])'

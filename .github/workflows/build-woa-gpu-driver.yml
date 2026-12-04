@@ -123,6 +123,16 @@ jobs:
           foreach ($dll in 'msvcp140.dll','vcruntime140.dll') {
             if (-not (Test-Path (Join-Path $dst $dll))) { Write-Error "missing $dll"; exit 1 }
           }
+          # 原流程里 vkd3d/dxgi 产物直接输出到 out\drv\qcom-gpu（即 build.cmd 的 DST），
+          # 这里从 UMD 包里把那几个 DLL 补过去，build.cmd 才会去签名它们。
+          $dst2 = Join-Path $env:GITHUB_WORKSPACE 'out\drv\qcom-gpu'
+          New-Item -ItemType Directory -Force -Path $dst2 | Out-Null
+          foreach ($f in 'd3d12.dll','qcom_d3d12_arm64.dll','qcom_d3d12_x64.dll',
+                         'qcom_d3d12core_arm64.dll','qcom_d3d12core_x64.dll',
+                         'qcom_dxgi_arm64.dll','qcom_dxgi_x64.dll') {
+            Copy-Item (Join-Path $dst $f) $dst2 -Force
+          }
+          Write-Host "staged DST: $((Get-ChildItem $dst2).Count) entries"
 
       - name: Patch build.cmd to reuse prebuilt renderer
         shell: pwsh

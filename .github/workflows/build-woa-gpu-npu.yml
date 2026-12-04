@@ -148,17 +148,21 @@ jobs:
             'export CCACHE_MAXSIZE=1500M' \
             'export CCACHE_COMPRESS=1' \
             'export CCACHE_SLOPPINESS=include_file_ctime,include_file_mtime,time_macros' \
+            'export CCACHE_COMPILERTYPE=clang-cl' \
             "exec /usr/bin/ccache $REAL_CC \"\\$@\"" > /usr/local/bin/clang-cl
           chmod +x /usr/local/bin/clang-cl
           echo "clang-cl: $(command -v clang-cl) -> ccache"
           echo "real cc: $(readlink -f /opt/realcc/clang-cl) size=$(stat -c%s /opt/realcc/clang-cl) type=$(file -b /opt/realcc/clang-cl | cut -d, -f1)"
           # 自测：同一份源码编两次，第二次应该是 cache hit
           printf 'int main(void){return 0;}\n' > /tmp/cctest.c
+          TGT="--target=aarch64-pc-windows-msvc -fuse-ld=lld"
           echo "== direct (no ccache) =="
-          timeout 60 /opt/realcc/clang-cl /c /tmp/cctest.c -Fo/tmp/direct.obj 2>&1 | tail -5 || echo "direct rc=$?"
+          timeout 60 /opt/realcc/clang-cl $TGT /c /tmp/cctest.c -Fo/tmp/direct.obj 2>&1 | tail -5 || echo "direct rc=$?"
           echo "== via ccache wrapper =="
-          timeout 60 /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/via.obj 2>&1 | tail -8 || echo "via rc=$?"
+          timeout 60 /usr/local/bin/clang-cl $TGT /c /tmp/cctest.c -Fo/tmp/via.obj 2>&1 | tail -8 || echo "via rc=$?"
           ls -l /tmp/direct.obj /tmp/via.obj 2>&1 | head -3
+          echo "== meson compiler probe =="
+          timeout 60 clang-cl --version 2>&1 | head -3
           CCACHE_DIR=/root/.ccache ccache -s 2>/dev/null | head -8 || true
           # Mesa 26.2 的 meson 找的是 'python'（>=3.10），已在上方指向 venv
           python -c 'import sys; print("python", sys.version.split()[0])'

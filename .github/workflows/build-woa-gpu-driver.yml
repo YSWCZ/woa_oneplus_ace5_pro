@@ -98,15 +98,15 @@ jobs:
             if (-not (Test-Path (Join-Path $dst $f))) { Write-Error "missing $f"; exit 1 }
           }
           # build.cmd 还要求 UMD 包里带 VC 运行时 DLL（原流程由 WSL 从 redist 复制）
-          $crtDirs = Get-ChildItem "$env:VS_ROOT\*\VC\Redist\MSVC" -Directory -ErrorAction SilentlyContinue |
-                     Sort-Object Name | Select-Object -Last 1
-          if (-not $crtDirs) { Write-Error "VC redist not found"; exit 1 }
-          $crt = Join-Path $crtDirs.FullName 'arm64'
-          $crt = Get-ChildItem $crt -Directory | Select-Object -First 1
-          Write-Host "redist: $($crt.FullName)"
+          # 不同 runner 镜像里 VS 的 Redist 路径不一样，这里直接按文件名搜 arm64 版本
+          $msvcp = Get-ChildItem "$env:VS_ROOT" -Recurse -Filter 'msvcp140.dll' -ErrorAction SilentlyContinue |
+                   Where-Object { $_.FullName -like '*arm64*' } | Select-Object -First 1
+          if (-not $msvcp) { Write-Error "msvcp140.dll (arm64) not found under $env:VS_ROOT"; exit 1 }
+          Write-Host "redist from: $($msvcp.DirectoryName)"
           foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
-            $src = Join-Path $crt.FullName $dll
-            if (Test-Path $src) { Copy-Item $src $dst; Write-Host "copied $dll" } else { Write-Host "absent $dll" }
+            $src = Join-Path $msvcp.DirectoryName $dll
+            if (Test-Path $src) { Copy-Item $src $dst -Force; Write-Host "copied $dll" }
+            else { Write-Host "absent $dll" }
           }
           foreach ($dll in 'msvcp140.dll','vcruntime140.dll') {
             if (-not (Test-Path (Join-Path $dst $dll))) { Write-Error "missing $dll"; exit 1 }

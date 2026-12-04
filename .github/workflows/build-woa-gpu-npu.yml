@@ -98,6 +98,9 @@ jobs:
           /opt/buildenv/bin/pip install -q --upgrade 'meson>=1.4' ninja mako packaging
           ln -sf /opt/buildenv/bin/meson /usr/local/bin/meson
           ln -sf /opt/buildenv/bin/ninja /usr/local/bin/ninja
+          # mesa 里 import 的 mako / pyyaml 必须在同一个解释器里，
+          # 所以把 'python' 也指向 venv，别指向系统 python3
+          ln -sf /opt/buildenv/bin/python /usr/local/bin/python
           hash -r
           echo "meson at: $(command -v meson) $(meson --version)"
           python3 -c "import sys; from packaging.version import Version; import subprocess; v=subprocess.check_output(['meson','--version'],text=True).strip(); assert Version(v) >= Version('1.4'), v; print('meson version ok:', v)"
@@ -132,8 +135,7 @@ jobs:
           /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest.obj >/dev/null 2>&1 || echo "cctest compile FAILED"
           /usr/local/bin/clang-cl /c /tmp/cctest.c -Fo/tmp/cctest2.obj >/dev/null 2>&1 || true
           CCACHE_DIR="$CACHE_ROOT/.ccache" ccache -s 2>/dev/null | head -8 || true
-          # Mesa 26.2 的 meson 找的是 'python'（>=3.10），Ubuntu 只提供 python3
-          command -v python >/dev/null 2>&1 || ln -sf /usr/bin/python3 /usr/local/bin/python
+          # Mesa 26.2 的 meson 找的是 'python'（>=3.10），已在上方指向 venv
           python -c 'import sys; print("python", sys.version.split()[0])'
           echo "--- versions ---"
           clang --version | head -1

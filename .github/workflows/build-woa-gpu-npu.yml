@@ -91,19 +91,16 @@ jobs:
           apt-get install -y --no-install-recommends build-essential clang lld llvm meson ninja-build \
             python3 python3-pip python3-venv git curl ca-certificates pkg-config patch zstd xz-utils \
             libexpat1-dev libwayland-dev glslang-tools cmake unzip zip || true
-          # Mesa 26.2 的 meson.build 要求 meson>=1.4，noble 的 apt 只有 1.3.2。
-          # 用独立 venv，避免 pip 去卸载 Debian 自带的 PyYAML（会直接报错中断整批安装）
-          python3 -m venv /opt/buildenv
-          /opt/buildenv/bin/pip install -q --upgrade pip
-          /opt/buildenv/bin/pip install -q --upgrade 'meson>=1.4' ninja mako packaging
-          ln -sf /opt/buildenv/bin/meson /usr/local/bin/meson
-          ln -sf /opt/buildenv/bin/ninja /usr/local/bin/ninja
-          # mesa 里 import 的 mako / pyyaml 必须在同一个解释器里，
-          # 所以把 'python' 也指向 venv，别指向系统 python3
-          ln -sf /opt/buildenv/bin/python /usr/local/bin/python
+          # Mesa 26.2 要求 meson>=1.4；noble 自带 1.3.2。
+          # --ignore-installed 跳过卸载 Debian 自带的 PyYAML（那个包没有 RECORD，
+          # 卸载会失败并中断整批安装），直接覆盖安装到 /usr/local
+          python3 -m pip install --break-system-packages --ignore-installed -q --upgrade \
+            'meson>=1.4' ninja mako pyyaml packaging
           hash -r
+          # mesa 的 meson 用 'python' 这个名字探测解释器，指向系统 python3
+          ln -sf /usr/bin/python3 /usr/local/bin/python
           echo "meson at: $(command -v meson) $(meson --version)"
-          python3 -c "import sys; from packaging.version import Version; import subprocess; v=subprocess.check_output(['meson','--version'],text=True).strip(); assert Version(v) >= Version('1.4'), v; print('meson version ok:', v)"
+          python -c 'import sys, mako, yaml; print("mako", mako.__version__, "pyyaml", yaml.__version__, "python", sys.version.split()[0])'
           for b in llvm-readobj llvm-lib llvm-strip llvm-objcopy; do
             if ! command -v $b >/dev/null 2>&1; then
               for d in /usr/lib/llvm-*/bin; do [ -x "$d/$b" ] && ln -sf "$d/$b" "/usr/local/bin/$b"; done

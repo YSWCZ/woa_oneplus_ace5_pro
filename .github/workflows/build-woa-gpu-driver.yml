@@ -43,6 +43,18 @@ jobs:
           }
           if (-not (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")) { Write-Error "WDK headers still missing"; exit 1 }
           if (-not (Test-Path "$kits\build\10.0.26100.0\WindowsDriver.common.targets")) { Write-Error "WDK build targets missing"; exit 1 }
+          # WDK nupkg 只带 ARM64/ 和 x64/ 的宿主工具，但 WindowsDriver.common.targets
+          # 按 $(WDKBuildFolder)\x86\ 去找 stampinf.exe 等，这里用 x64 版补齐
+          $bin = "$kits\bin\10.0.26100.0"
+          New-Item -ItemType Directory -Force -Path "$bin\x86" | Out-Null
+          foreach ($tool in 'stampinf.exe','wmimofck.exe','Inf2Cat.exe','signtool.exe') {
+            $src = Join-Path $bin "x64\$tool"
+            $dstx = Join-Path $bin "x86\$tool"
+            if ((Test-Path $src) -and -not (Test-Path $dstx)) { Copy-Item $src $dstx; Write-Host "x86/$tool <= x64" }
+          }
+          foreach ($tool in 'stampinf.exe') {
+            if (-not (Test-Path "$bin\x86\$tool")) { Write-Error "missing $tool"; exit 1 }
+          }
           "WDK ok: " + (Test-Path "$kits\Include\10.0.26100.0\km\ntddk.h")
           exit 0
 

@@ -143,9 +143,20 @@ jobs:
           echo "MSVC include: $MSVC_INC"
           rm -f /usr/local/bin/clang-cl
           printf '%s\n' \
-            '#!/bin/sh' \
+            '#!/bin/bash' \
             'export INCLUDE="/opt/msvc;/opt/winsdk/ucrt;/opt/winsdk/shared;/opt/winsdk/um;/opt/winsdk/winrt"' \
-            'exec /usr/lib/llvm-22/bin/clang-cl "$@"' > /usr/local/bin/clang-cl
+            '# Meson rc helper passes the same .rc via /Tc and as the trailing input.' \
+            'args=("$@")' \
+            'last=${args[$((${#args[@]}-1))]}' \
+            'if [[ $last == *.rc ]]; then' \
+            '  for a in "${args[@]}"; do' \
+            '    if [[ $a == /Tc$last ]]; then' \
+            '      unset "args[$((${#args[@]}-1))]"' \
+            '      break' \
+            '    fi' \
+            '  done' \
+            'fi' \
+            'exec /usr/lib/llvm-22/bin/clang-cl "${args[@]}"' > /usr/local/bin/clang-cl
           chmod +x /usr/local/bin/clang-cl
           echo "clang-cl wrapper + INCLUDE ready: $(ls /opt/winsdk/um/winver.h)"
           echo "== meson compiler probe =="

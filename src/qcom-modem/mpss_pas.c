@@ -222,6 +222,72 @@ static BOOLEAN PollWaitqReady(ULONG target_wq, ULONG max_polls) {
     return FALSE;
 }
 
+static NTSTATUS ScmCall4(
+    ULONGLONG fn_id,
+    ULONGLONG arginfo,
+    ULONGLONG arg0,
+    ULONGLONG arg1,
+    ULONGLONG arg2,
+    ULONGLONG arg3,
+    ULONGLONG *res_a0,
+    ULONGLONG *res_a1,
+    ULONGLONG *res_a2,
+    ULONGLONG *res_a3,
+    ULONG wait_polls,
+    ULONG max_timeouts)
+{
+    PLATFORM_LOCK_GUARD guard = { 0 };
+    NTSTATUS status = PlatformLockAcquireNamed(&guard, L"\\Device\\AnyLaySys.Scm.Serialization.v1", 30000);
+    if (!NT_SUCCESS(status)) return status;
+    __try {
+        ULONG wq_timeouts = 0;
+
+        for (ULONG busy_try = 0; busy_try <= 20u; busy_try++) {
+            ULONGLONG cur_fn = fn_id;
+            ULONGLONG cur_info = arginfo;
+            ULONGLONG c0 = arg0, c1 = arg1, c2 = arg2, c3 = arg3;
+            QCOM_SMC_RES res;
+            RtlZeroMemory(&res, sizeof(res));
+
+            for (ULONG wq_try = 0; wq_try < 500u; wq_try++) {
+                SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res);
+                if ((LONG)res.a0 != QCOM_SCM_WAITQ_SLEEP) break;
+
+                ULONG wq_ctx = (ULONG)res.a1;
+                ULONG smc_call_ctx = (ULONG)res.a2;
+                if (!PollWaitqReady(wq_ctx, wait_polls)) {
+                    wq_timeouts++;
+                    PasSleepMs(2);
+                }
+                cur_fn = QCOM_SCM_FN_WAITQ_RESUME;
+                cur_info = 1ULL;
+                c0 = smc_call_ctx;
+                c1 = 0;
+                c2 = 0;
+                c3 = 0;
+                if (wq_timeouts >= max_timeouts) break;
+            }
+
+            if (res_a0) *res_a0 = res.a0;
+            if (res_a1) *res_a1 = res.a1;
+            if (res_a2) *res_a2 = res.a2;
+            if (res_a3) *res_a3 = res.a3;
+
+            if ((LONG)res.a0 == QCOM_SCM_V2_EBUSY) {
+                PasSleepMs(30);
+                continue;
+            }
+            if ((LONG)res.a0 != 0) {
+                return STATUS_UNSUCCESSFUL;
+            }
+            return STATUS_SUCCESS;
+        }
+        return STATUS_DEVICE_BUSY;
+    } __finally {
+        PlatformLockRelease(&guard);
+    }
+}
+
 NTSTATUS QcomScmCall4(
     ULONGLONG fn_id,
     ULONGLONG arginfo,
@@ -234,49 +300,8 @@ NTSTATUS QcomScmCall4(
     ULONGLONG *res_a2,
     ULONGLONG *res_a3)
 {
-    ULONG wq_timeouts = 0;
-
-    for (ULONG busy_try = 0; busy_try <= 20u; busy_try++) {
-        ULONGLONG cur_fn = fn_id;
-        ULONGLONG cur_info = arginfo;
-        ULONGLONG c0 = arg0, c1 = arg1, c2 = arg2, c3 = arg3;
-        QCOM_SMC_RES res;
-        RtlZeroMemory(&res, sizeof(res));
-
-        for (ULONG wq_try = 0; wq_try < 500u; wq_try++) {
-            SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res);
-            if ((LONG)res.a0 != QCOM_SCM_WAITQ_SLEEP) break;
-
-            ULONG wq_ctx = (ULONG)res.a1;
-            ULONG smc_call_ctx = (ULONG)res.a2;
-            if (!PollWaitqReady(wq_ctx, 500u)) {
-                wq_timeouts++;
-                PasSleepMs(2);
-            }
-            cur_fn = QCOM_SCM_FN_WAITQ_RESUME;
-            cur_info = 1ULL;
-            c0 = smc_call_ctx;
-            c1 = 0;
-            c2 = 0;
-            c3 = 0;
-            if (wq_timeouts >= 2u) break;
-        }
-
-        if (res_a0) *res_a0 = res.a0;
-        if (res_a1) *res_a1 = res.a1;
-        if (res_a2) *res_a2 = res.a2;
-        if (res_a3) *res_a3 = res.a3;
-
-        if ((LONG)res.a0 == QCOM_SCM_V2_EBUSY) {
-            PasSleepMs(30);
-            continue;
-        }
-        if ((LONG)res.a0 != 0) {
-            return STATUS_UNSUCCESSFUL;
-        }
-        return STATUS_SUCCESS;
-    }
-    return STATUS_DEVICE_BUSY;
+    return ScmCall4(fn_id, arginfo, arg0, arg1, arg2, arg3,
+                    res_a0, res_a1, res_a2, res_a3, 500u, 2u);
 }
 
 static NTSTATUS MpssScmCall4(
@@ -288,45 +313,11 @@ static NTSTATUS MpssScmCall4(
     ULONGLONG arg3,
     QCOM_MODEM_BOOT_REPLY *reply)
 {
-    for (ULONG busy_try = 0; busy_try <= 20u; busy_try++) {
-        ULONGLONG cur_fn = fn_id;
-        ULONGLONG cur_info = arginfo;
-        ULONGLONG c0 = arg0, c1 = arg1, c2 = arg2, c3 = arg3;
-        QCOM_SMC_RES res;
-        RtlZeroMemory(&res, sizeof(res));
-
-        for (ULONG wq_try = 0; wq_try < 500u; wq_try++) {
-            SmcDoQuirkLoop(cur_fn, cur_info, c0, c1, c2, c3, &res);
-            if ((LONG)res.a0 != QCOM_SCM_WAITQ_SLEEP) break;
-            ULONG wq_ctx = (ULONG)res.a1;
-            ULONG smc_call_ctx = (ULONG)res.a2;
-            if (!PollWaitqReady(wq_ctx, 3000u)) {
-                PasSleepMs(2);
-            }
-            cur_fn = QCOM_SCM_FN_WAITQ_RESUME;
-            cur_info = 1ULL;
-            c0 = smc_call_ctx;
-            c1 = 0;
-            c2 = 0;
-            c3 = 0;
-        }
-
-        if (reply) {
-
-            reply->ScmRes0 = res.a1;
-
-        }
-
-        if ((LONG)res.a0 == QCOM_SCM_V2_EBUSY) {
-            PasSleepMs(30);
-            continue;
-        }
-        if ((LONG)res.a0 != 0) {
-            return STATUS_UNSUCCESSFUL;
-        }
-        return STATUS_SUCCESS;
-    }
-    return STATUS_DEVICE_BUSY;
+    ULONGLONG result = 0;
+    NTSTATUS status = ScmCall4(fn_id, arginfo, arg0, arg1, arg2, arg3,
+                              NULL, &result, NULL, NULL, 3000u, MAXULONG);
+    if (reply) reply->ScmRes0 = result;
+    return NT_SUCCESS(status) && result != 0 ? STATUS_UNSUCCESSFUL : status;
 }
 
 static NTSTATUS QcomScmAssignMem(
@@ -379,10 +370,6 @@ static NTSTATUS QcomScmAssignMem(
         page_phys + off_src,
         page_phys + off_ext,
         reply);
-    if (NT_SUCCESS(st) && reply && reply->ScmRes0 != 0) {
-        st = STATUS_UNSUCCESSFUL;
-    }
-
     MmFreeContiguousMemorySpecifyCache(page, PAGE_SIZE, MmNonCached);
     return st;
 }
@@ -988,6 +975,15 @@ NTSTATUS QcomModemValidateMemory(VOID) {
     return status;
 }
 
+static NTSTATUS MpssShutdown(QCOM_MODEM_BOOT_REPLY *reply) {
+    NTSTATUS st = MpssScmCall4(QCOM_SCM_FN_PAS_SHUTDOWN, 0x01ULL, MPSS_PAS_ID, 0, 0, 0, reply);
+    if (!NT_SUCCESS(st)) return st;
+    (VOID)MpssScmCall4(QCOM_SCM_FN_PAS_SHUTDOWN, 0x01ULL, MPSS_DTB_PAS_ID, 0, 0, 0, NULL);
+    UnassignDsmPartitions(NULL);
+    InterlockedExchange(&gMpssBooted, 0);
+    return st;
+}
+
 NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     RtlZeroMemory(reply, sizeof(*reply));
 
@@ -999,10 +995,9 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     NTSTATUS memory_status = QcomModemValidateMemory();
     if (!NT_SUCCESS(memory_status)) {  reply->NtStatus = (dm_i32)memory_status; return memory_status; }
     if (InterlockedCompareExchange(&gMpssBooted, 0, 0) != 0) {
-
-        reply->NtStatus = (dm_i32)STATUS_SUCCESS;
-
-        return STATUS_SUCCESS;
+        NTSTATUS st = QcomModemTransportIsAlive() ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+        reply->NtStatus = (dm_i32)st;
+        return st;
     }
     if (InterlockedCompareExchange(&gMpssBusy, 1, 0) != 0) {
 
@@ -1067,6 +1062,11 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     st = QmpSendModemLoadState(&hw, TRUE);
     if (!NT_SUCCESS(st)) goto cleanup;
 
+    ULONG xo_addr = CmdDbAddr(hw.CmdDb, "xo.lvl");
+    if (!xo_addr) { st = STATUS_NOT_FOUND; goto cleanup; }
+    st = RpmhWriteSingle(&hw, xo_addr, 3u);
+    if (!NT_SUCCESS(st)) goto cleanup;
+
     st = VoteArcRail(&hw, "cx.lvl");
     if (!NT_SUCCESS(st)) goto cleanup;
 
@@ -1085,7 +1085,8 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
     }
     if (!NT_SUCCESS(st)) goto cleanup;
 
-    QcomModemTransportPrepareBoot();
+    st = QcomModemTransportPrepareBoot();
+    if (!NT_SUCCESS(st)) goto cleanup;
 
     st = PilLoadAndAuth(chosen_dir, L"modem_dtb", MPSS_DTB_PAS_ID, MPSS_DTB_MEM_PHYS, MPSS_DTB_MEM_SIZE, &dtb_meta, &dtb_meta_sz, reply);
     if (!NT_SUCCESS(st)) goto cleanup;
@@ -1099,6 +1100,10 @@ NTSTATUS QcomMpssBootFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
 
     for (ULONG w = 0; w < 250u && !QcomModemTransportIsAlive(); w++) {
         PasSleepMs(20);
+    }
+    if (!QcomModemTransportIsAlive()) {
+        (VOID)MpssShutdown(NULL);
+        st = STATUS_IO_TIMEOUT;
     }
 
 cleanup:
@@ -1125,10 +1130,7 @@ NTSTATUS QcomMpssShutdownFromWindows(QCOM_MODEM_BOOT_REPLY *reply) {
         return STATUS_DEVICE_BUSY;
     }
 
-    NTSTATUS st = MpssScmCall4(QCOM_SCM_FN_PAS_SHUTDOWN, 0x01ULL, MPSS_PAS_ID, 0, 0, 0, reply);
-    (VOID)MpssScmCall4(QCOM_SCM_FN_PAS_SHUTDOWN, 0x01ULL, MPSS_DTB_PAS_ID, 0, 0, 0, NULL);
-    UnassignDsmPartitions(NULL);
-    InterlockedExchange(&gMpssBooted, 0);
+    NTSTATUS st = MpssShutdown(reply);
 
     reply->NtStatus = (dm_i32)st;
     InterlockedExchange(&gMpssBusy, 0);

@@ -148,6 +148,10 @@ if /i "%NAME%"=="qcom-modem" (
 if errorlevel 1 exit /b 1
 if defined APP_PACKAGE goto build_done
 if /i "%NAME%"=="qcom-cam" (
+  copy /y "%BIN%\qcom_cam_gpu.exe" "%DST%\qcom_cam_gpu.exe" >nul
+  if errorlevel 1 exit /b 1
+  "%SIGNTOOL%" sign /q /fd sha256 /s My /sha1 %CERT% "%DST%\qcom_cam_gpu.exe"
+  if errorlevel 1 exit /b 1
   for %%F in (qcom_cam_video.sys qcom_cam_video.inf) do (
     copy /y "%BIN%\%%F" "%DST%\%%F" >nul
     if errorlevel 1 exit /b 1
@@ -1065,7 +1069,7 @@ options = [
     '-Dplatforms=windows', '-Dvulkan-drivers=freedreno', '-Dfreedreno-kmds=windows',
     '-Dgallium-drivers=zink', '-Dgallium-wgl-dll-name=a830_gl_arm64', '-Dllvm=disabled', '-Dglx=disabled', '-Degl=disabled',
     '-Dgbm=disabled', '-Dgles1=disabled', '-Dgles2=disabled', '-Dopengl=true',
-    '-Dshader-cache=enabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
+    '-Dshader-cache=disabled', '-Dexpat=disabled', '-Dzlib=enabled', '-Dzstd=disabled',
     '-Dbuild-tests=false', '-Dspirv-tools=disabled', '-Dtools=[]', '-Ddefault_library=static',
     '-Dtu-build-id=' + hashlib.sha256(mesa_commit.encode() + patch.read_bytes()).hexdigest()]
 def build_mesa(directory, cross_file, config, *targets):
@@ -1106,6 +1110,12 @@ download('https://dl.winehq.org/vkd3d/source/' + archive.name, archive, vkd3d_sh
 if not shader_source.exists():
     with tarfile.open(archive) as archive_file:
         archive_file.extractall(output, filter='data')
+if not (shader_source / '.git').exists():
+    run('git', '-C', shader_source, 'init', '--quiet')
+shader_patch = local / 'shader.patch'
+if subprocess.run(['git', '-C', str(shader_source), 'apply', '--reverse', '--check', str(shader_patch)], capture_output=True).returncode:
+    run('git', '-C', shader_source, 'apply', '--check', shader_patch)
+    run('git', '-C', shader_source, 'apply', shader_patch)
 umd = local / 'umd'
 def build_forwarder(directory, target, definitions, native=None):
     directory.mkdir(parents=True, exist_ok=True)
@@ -1159,17 +1169,18 @@ def build_umd(arch, compiler, link):
     includes = [umd_build, shader_source / 'include', shader_source / 'include/private', shader,
                 source / 'include', local, root / 'src/qcom-gpu/wddm', umd]
     args = ['/nologo', '/O2', '/MT' if arch == 'x64' else '/MD', '/DNDEBUG', '/D_CRT_SECURE_NO_WARNINGS', '/D_USE_MATH_DEFINES',
-            '/DLIBVKD3D_SHADER_SOURCE', '/DVKD3D_NO_TRACE_MESSAGES', '/DVKD3D_NO_DEBUG_MESSAGES', '/DUSE_GCC_ATOMIC_BUILTINS', '/w']
+            '/DLIBVKD3D_SHADER_SOURCE', '/DVKD3D_NO_TRACE_MESSAGES', '/DVKD3D_NO_DEBUG_MESSAGES', '/DVKD3D_NO_ERROR_MESSAGES', '/DUSE_GCC_ATOMIC_BUILTINS', '/w']
     args += ['/I' + str(path) for path in includes]
     files = list(shader.glob('*.c'))
     files += [umd_build / (name + suffix) for name in ['hlsl', 'preproc'] for suffix in ['.tab.c', '.yy.c']]
     files += [shader_source / 'libs/vkd3d-common' / (name + '.c') for name in ['debug', 'memory', 'error', 'utf8']]
-
+    build_inputs = [local / 'shader.patch', root / 'build.cmd'] + list((shader_source / 'include').rglob('*.h'))
+    input_time = max(path.stat().st_mtime for path in build_inputs)
 
     def compile_file(path):
         obj = umd_build / (path.stem + '.obj')
         cpp = path.suffix == '.cpp'
-        if cpp or not obj.exists() or obj.stat().st_mtime < path.stat().st_mtime:
+        if cpp or not obj.exists() or obj.stat().st_mtime < max(path.stat().st_mtime, input_time):
             flags = ['/clang:-ferror-limit=8', '/std:c++20', '/EHa'] if cpp else ['/std:c11']
             options = [arg for arg in args if arg != '/w'] + ['/W4', '/WX', '/clang:-Wno-unused-parameter', '/clang:-Wno-missing-field-initializers'] if cpp else args
             result = subprocess.run(compiler + options + flags + ['/c', str(path), '/Fo' + str(obj)], capture_output=True, text=True)
@@ -1223,8 +1234,8 @@ build_forwarder(output / 'umd-forwarder', package / 'a830_umd.dll', {
     arch: 'EXPORTS\n' + ''.join(name + '=a830_umd_' + arch + '.' + name + '\n'
         for name in ['OpenAdapter10', 'OpenAdapter10_2']) for arch in ['arm64', 'x64']})
 build_forwarder(output / 'encoder-forwarder', package / 'a830_encoder.dll', {
-    arch: 'EXPORTS\n' + ''.join(name + '=a830_encoder_' + arch + '.' + name + '\n'
-        for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']})
+    arch: 'EXPORTS\n' + ''.join(name + ('=a830_encoder_x64.' + name if arch == 'x64' else '') + '\n'
+        for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']}, 'encoder-forward.cpp')
 build_forwarder(output / 'decoder-forwarder', package / 'a830_decoder.dll', {
     arch: 'EXPORTS\n' + ''.join(name + ('=a830_decoder_x64.' + name if arch == 'x64' else '') + '\n'
         for name in ['DllGetClassObject', 'DllCanUnloadNow']) for arch in ['arm64', 'x64']}, 'decoder-forward.cpp')
@@ -1243,9 +1254,9 @@ def patched_source(name, repository, tag, revision, patch):
     if subprocess.check_output(['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip() != revision:
         raise ValueError('Unexpected ' + name + ' revision')
     patch = local / patch
-    if subprocess.run(['git', '-C', str(directory), 'apply', '--reverse', '--check', str(patch)], capture_output=True).returncode:
-        run('git', '-C', directory, 'apply', '--check', patch)
-        run('git', '-C', directory, 'apply', patch)
+    if subprocess.run(['git', '-C', str(directory), 'apply', '--ignore-whitespace', '--reverse', '--check', str(patch)], capture_output=True).returncode:
+        run('git', '-C', directory, 'apply', '--ignore-whitespace', '--check', patch)
+        run('git', '-C', directory, 'apply', '--ignore-whitespace', patch)
     return directory
 
 

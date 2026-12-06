@@ -132,10 +132,19 @@ jobs:
           # 带空格的 SDK 路径因此失效（zlib1.rc 找不到 winver.h）。
           # 用 INCLUDE 环境变量兜底：先建无空格软链，再在 wrapper 里导出。
           ln -sfn "/mnt/c/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0" /opt/winsdk
+          # The rc preprocessor also needs the MSVC runtime headers (vcruntime.h);
+          # they live under VS's VC/Tools/MSVC/<ver>/include, not the Windows SDK.
+          # A no-space symlink is required because meson's rc command line keeps
+          # the original path quoted and clang-cl cannot see it.
+          MSVC_INC=$(find "/mnt/c/Program Files/Microsoft Visual Studio/18" -type d \
+            -path '*/VC/Tools/MSVC/*/include' 2>/dev/null | head -1)
+          [ -n "$MSVC_INC" ] || { echo "MSVC include not found" >&2; exit 1; }
+          ln -sfn "$MSVC_INC" /opt/msvc
+          echo "MSVC include: $MSVC_INC"
           rm -f /usr/local/bin/clang-cl
           printf '%s\n' \
             '#!/bin/sh' \
-            'export INCLUDE="/opt/winsdk/ucrt;/opt/winsdk/shared;/opt/winsdk/um;/opt/winsdk/winrt"' \
+            'export INCLUDE="/opt/msvc;/opt/winsdk/ucrt;/opt/winsdk/shared;/opt/winsdk/um;/opt/winsdk/winrt"' \
             'exec /usr/lib/llvm-22/bin/clang-cl "$@"' > /usr/local/bin/clang-cl
           chmod +x /usr/local/bin/clang-cl
           echo "clang-cl wrapper + INCLUDE ready: $(ls /opt/winsdk/um/winver.h)"

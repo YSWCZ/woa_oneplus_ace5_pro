@@ -177,6 +177,7 @@ jobs:
           $old = "if defined GPU_PACKAGE call :build_gpu_renderer`nif errorlevel 1 exit /b 1`n"
           if (-not $t.Contains($old)) { Write-Error "pattern not found"; exit 1 }
           $t = $t.Replace($old, "rem [ci] reuse prebuilt UMD from release`n")
+          $t = $t -replace "`r?`n", "`r`n"
           [IO.File]::WriteAllText($p, $t, [Text.UTF8Encoding]::new($false))
           Select-String -Path $p -Pattern 'reuse prebuilt UMD' | % { $_.Line.Trim() }
 

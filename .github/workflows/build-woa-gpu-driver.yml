@@ -93,7 +93,7 @@ jobs:
         run: |
           # UMD (a830_umd/gl/vulkan_freedreno/d3d12/dxgi) 由 Linux 侧 clang 交叉编译产生，
           # 存放在本仓库的 release 资产里（12MB），这里铺到 build.cmd 期望的 out/mesa/umd-package。
-          $url = 'https://github.com/YSWCZ/woa_oneplus_ace5_pro/releases/download/gpu-umd-20261204/gpu-umd.tar.gz'
+          $url = 'https://github.com/YSWCZ/woa_oneplus_ace5_pro/releases/download/gpu-umd-20261206/gpu-umd.tar.gz'
           $tar = Join-Path $env:RUNNER_TEMP 'gpu-umd.tar.gz'
           Invoke-WebRequest -Uri $url -OutFile $tar -UseBasicParsing
           "downloaded: {0:N0} bytes" -f (Get-Item $tar).Length

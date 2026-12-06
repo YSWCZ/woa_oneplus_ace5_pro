@@ -114,6 +114,23 @@ jobs:
           for b in clang clang++ lld lld-link llvm-rc llvm-readobj llvm-lib llvm-strip llvm-objcopy llvm-ar llvm-ranlib; do
             [ -x "$LLVM_BIN/$b" ] && ln -sf "$LLVM_BIN/$b" "/usr/local/bin/$b"
           done
+          # meson's rc helper leaks clang-cl /imsvc arguments into llvm-rc;
+          # llvm-rc treats those paths as extra input files. Strip them.
+          rm -f /usr/local/bin/llvm-rc
+          printf '%s\n' \
+            '#!/bin/bash' \
+            'args=()' \
+            'skip=0' \
+            'for a in "$@"; do' \
+            '  if [ "$skip" -eq 1 ]; then skip=0; continue; fi' \
+            '  case "$a" in' \
+            '    /imsvc) skip=1; continue ;;' \
+            '    /imsvc*) continue ;;' \
+            '  esac' \
+            '  args+=("$a")' \
+            'done' \
+            'exec /usr/lib/llvm-22/bin/llvm-rc "${args[@]}"' > /usr/local/bin/llvm-rc
+          chmod +x /usr/local/bin/llvm-rc
           # clang-cl 单独处理：它会变成 ccache wrapper，
           # 之前先软链再 printf 重定向，会顺着软链把真正的 clang-cl 二进制覆盖成脚本，
           # 导致 wrapper -> ccache -> 真编译器(其实是wrapper) 无限递归，
